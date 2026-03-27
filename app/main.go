@@ -8,11 +8,15 @@ import (
 	"strings"
 )
 
-// Ensures gofmt doesn't remove the "net" and "os" imports above (feel free to remove this!)
-var _ = net.Listen
-var _ = os.Exit
+var directory string
 
 func main() {
+	for i, arg := range os.Args {
+		if arg == "--directory" && i+1 < len(os.Args) {
+			directory = os.Args[i+1]
+		}
+	}
+
 	fmt.Println("Logs from your program will appear here!")
 
 	l, err := net.Listen("tcp", "0.0.0.0:4221")
@@ -96,6 +100,28 @@ func handleGet(conn net.Conn, path string, headers map[string]string) {
 		conn.Write(fmt.Appendf(nil, "Content-Length: %d\r\n", len(userAgent)))
 		conn.Write([]byte("\r\n"))
 		conn.Write([]byte(userAgent))
+	} else if strings.HasPrefix(path, "/files") {
+		file := strings.TrimPrefix(path, "/files/")
+		if file == "" {
+			conn.Write([]byte("HTTP/1.1 405 Method Not Allowed\r\n\r\n"))
+			return
+		}
+		if directory == "" {
+			conn.Write([]byte("HTTP/1.1 500 Internal Server Error\r\n\r\n"))
+			return
+		}
+
+		data, err := os.ReadFile(fmt.Sprintf("%s/%s", directory, file))
+		if err != nil {
+			conn.Write([]byte("HTTP/1.1 404 Not Found\r\n\r\n"))
+			return
+		}
+
+		conn.Write([]byte("HTTP/1.1 200 OK\r\n"))
+		conn.Write([]byte("Content-Type: application/octet-stream\r\n"))
+		conn.Write(fmt.Appendf(nil, "Content-Length: %d\r\n", len(data)))
+		conn.Write([]byte("\r\n"))
+		conn.Write([]byte(data))
 	} else {
 		conn.Write([]byte("HTTP/1.1 404 Not Found\r\n\r\n"))
 	}
