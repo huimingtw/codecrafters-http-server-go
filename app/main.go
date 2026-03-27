@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bufio"
 	"fmt"
 	"net"
 	"os"
+	"strings"
 )
 
 // Ensures gofmt doesn't remove the "net" and "os" imports above (feel free to remove this!)
@@ -25,5 +27,48 @@ func main() {
 		os.Exit(1)
 	}
 
-	conn.Write([]byte("HTTP/1.1 200 OK\r\n\r\n"))
+	reader := bufio.NewReader(conn)
+	line, err := reader.ReadString('\n')
+	if err != nil {
+		conn.Write([]byte("HTTP/1.1 400 Bad Request\r\n\r\n"))
+		return
+	}
+
+	headers, err := parseHeaders(line)
+	if err != nil {
+		conn.Write([]byte("HTTP/1.1 400 Bad Request\r\n\r\n"))
+		return
+	}
+
+	method, path := headers["method"], headers["path"]
+
+	switch method {
+	case "GET":
+		handleGet(conn, path)
+	default:
+		conn.Write([]byte("HTTP/1.1 405 Method Not Allowed\r\n\r\n"))
+	}
+
+}
+
+func parseHeaders(line string) (map[string]string, error) {
+	parts := strings.Split(line, " ")
+	if len(parts) < 3 {
+		return nil, fmt.Errorf("invalid request line: %s", line)
+	}
+
+	return map[string]string{
+		"method":  parts[0],
+		"path":    parts[1],
+		"version": parts[2],
+	}, nil
+}
+
+func handleGet(conn net.Conn, path string) {
+	switch path {
+	case "/":
+		conn.Write([]byte("HTTP/1.1 200 OK\r\n\r\n"))
+	default:
+		conn.Write([]byte("HTTP/1.1 404 Not Found\r\n\r\n"))
+	}
 }
