@@ -28,30 +28,37 @@ func main() {
 	}
 
 	reader := bufio.NewReader(conn)
-	line, err := reader.ReadString('\n')
+	lines := []string{}
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			conn.Write([]byte("HTTP/1.1 400 Bad Request\r\n\r\n"))
+			break
+		} else if line == "\r\n" {
+			break
+		}
+		lines = append(lines, line)
+	}
+
+	requestLine, headerLines := lines[0], lines[1:]
+	request, err := parseRequest(requestLine)
 	if err != nil {
 		conn.Write([]byte("HTTP/1.1 400 Bad Request\r\n\r\n"))
 		return
 	}
 
-	headers, err := parseHeaders(line)
-	if err != nil {
-		conn.Write([]byte("HTTP/1.1 400 Bad Request\r\n\r\n"))
-		return
-	}
-
-	method, path := headers["method"], headers["path"]
-
+	method, path := request["method"], request["path"]
+	headers := parseHeaders(headerLines)
 	switch method {
 	case "GET":
-		handleGet(conn, path)
+		handleGet(conn, path, headers)
 	default:
 		conn.Write([]byte("HTTP/1.1 405 Method Not Allowed\r\n\r\n"))
 	}
 
 }
 
-func parseHeaders(line string) (map[string]string, error) {
+func parseRequest(line string) (map[string]string, error) {
 	parts := strings.Split(line, " ")
 	if len(parts) < 3 {
 		return nil, fmt.Errorf("invalid request line: %s", line)
@@ -64,7 +71,7 @@ func parseHeaders(line string) (map[string]string, error) {
 	}, nil
 }
 
-func handleGet(conn net.Conn, path string) {
+func handleGet(conn net.Conn, path string, headers map[string]string) {
 	if path == "/" {
 		conn.Write([]byte("HTTP/1.1 200 OK\r\n\r\n"))
 	} else if strings.HasPrefix(path, "/echo") {
@@ -75,7 +82,31 @@ func handleGet(conn net.Conn, path string) {
 		conn.Write(fmt.Appendf(nil, "Content-Length: %d\r\n", len(term)))
 		conn.Write([]byte("\r\n"))
 		conn.Write([]byte(term))
+	} else if strings.HasPrefix(path, "/user-agent") {
+		userAgent := headers["User-Agent"]
+		if userAgent == "" {
+			userAgent = "Unknown"
+		}
+
+		conn.Write([]byte("HTTP/1.1 200 OK\r\n"))
+		conn.Write([]byte("Content-Type: text/plain\r\n"))
+		conn.Write(fmt.Appendf(nil, "Content-Length: %d\r\n", len(userAgent)))
+		conn.Write([]byte("\r\n"))
+		conn.Write([]byte(userAgent))
 	} else {
 		conn.Write([]byte("HTTP/1.1 404 Not Found\r\n\r\n"))
 	}
+}
+
+func parseHeaders(lines []string) map[string]string {
+	headers := make(map[string]string)
+	for _, line := range lines {
+		parts := strings.SplitN(line, ":", 2)
+		if len(parts) == 2 {
+			key := strings.TrimSpace(parts[0])
+			value := strings.TrimSpace(parts[1])
+			headers[key] = value
+		}
+	}
+	return headers
 }
