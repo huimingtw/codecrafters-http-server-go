@@ -65,10 +65,17 @@ func parseHeaders(line string) (map[string]string, error) {
 }
 
 func handleGet(conn net.Conn, path string) {
-	switch path {
-	case "/":
+	if path == "/" {
 		conn.Write([]byte("HTTP/1.1 200 OK\r\n\r\n"))
-	default:
+	} else if strings.HasPrefix(path, "/echo") {
+		term := strings.TrimPrefix(path, "/echo/")
+
+		conn.Write([]byte("HTTP/1.1 200 OK\r\n"))
+		conn.Write([]byte("Content-Type: text/plain\r\n"))
+		conn.Write(fmt.Appendf(nil, "Content-Length: %d\r\n", len(term)))
+		conn.Write([]byte("\r\n"))
+		conn.Write([]byte(term))
+	} else {
 		conn.Write([]byte("HTTP/1.1 404 Not Found\r\n\r\n"))
 	}
 }
