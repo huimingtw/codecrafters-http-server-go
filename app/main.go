@@ -3,8 +3,10 @@ package main
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -57,9 +59,28 @@ func handleConn(conn net.Conn) {
 
 	method, path := request["method"], request["path"]
 	headers := parseHeaders(headerLines)
+	contentLength := headers["Content-Length"]
+	var body []byte
+	if contentLength != "" {
+		length, err := strconv.Atoi(contentLength)
+		if err != nil || length < 0 {
+			conn.Write([]byte("HTTP/1.1 400 Bad Request\r\n\r\n"))
+			return
+		}
+		body = make([]byte, length)
+		_, err = io.ReadFull(reader, body)
+		if err != nil {
+			conn.Write([]byte("HTTP/1.1 400 Bad Request\r\n\r\n"))
+		}
+
+		// then?
+	}
+
 	switch method {
 	case "GET":
 		handleGet(conn, path, headers)
+	case "POST":
+		handlePost(conn, path, headers, body)
 	default:
 		conn.Write([]byte("HTTP/1.1 405 Method Not Allowed\r\n\r\n"))
 	}
@@ -138,4 +159,26 @@ func parseHeaders(lines []string) map[string]string {
 		}
 	}
 	return headers
+}
+
+func handlePost(conn net.Conn, path string, headers map[string]string, body []byte) {
+	if strings.HasPrefix(path, "/files") {
+		filename := strings.TrimPrefix(path, "/files/")
+		if filename == "" {
+			conn.Write([]byte("HTTP/1.1 405 Method Not Allowed\r\n\r\n"))
+			return
+		}
+		if directory == "" {
+			conn.Write([]byte("HTTP/1.1 500 Internal Server Error\r\n\r\n"))
+			return
+		}
+
+		err := os.WriteFile(fmt.Sprintf("%s/%s", directory, filename), body, 0644)
+		if err != nil {
+			conn.Write([]byte("HTTP/1.1 500 Internal Server Error\r\n\r\n"))
+			return
+		}
+
+		conn.Write([]byte("HTTP/1.1 201 Created\r\n\r\n"))
+	}
 }
