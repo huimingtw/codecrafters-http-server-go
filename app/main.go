@@ -2,6 +2,8 @@ package main
 
 import (
 	"bufio"
+	"bytes"
+	"compress/gzip"
 	"fmt"
 	"io"
 	"net"
@@ -104,7 +106,7 @@ func handleConn(conn net.Conn) {
 	case "GET":
 		handleGet(conn, path, headers, encoding)
 	case "POST":
-		handlePost(conn, path, headers, body, encoding)
+		handlePost(conn, path, headers, body)
 	default:
 		conn.Write([]byte("HTTP/1.1 405 Method Not Allowed\r\n\r\n"))
 	}
@@ -145,16 +147,26 @@ func handleGet(conn net.Conn, path string, headers map[string]string, encoding s
 	if path == "/" {
 		conn.Write([]byte("HTTP/1.1 200 OK\r\n\r\n"))
 	} else if strings.HasPrefix(path, "/echo") {
-		term := strings.TrimPrefix(path, "/echo/")
+		responseBody := []byte(strings.TrimPrefix(path, "/echo/"))
+		if encoding != "" {
+			if encoding == "gzip" {
+				var err error
+				responseBody, err = gzipCompress(responseBody)
+				if err != nil {
+					conn.Write([]byte("HTTP/1.1 500 Internal Server Error\r\n\r\n"))
+					return
+				}
+			}
+		}
 
 		conn.Write([]byte("HTTP/1.1 200 OK\r\n"))
 		if encoding != "" {
 			conn.Write([]byte(fmt.Sprintf("%s: %s\r\n", ContentEncoding, encoding)))
 		}
 		conn.Write([]byte(fmt.Sprintf("%s: text/plain\r\n", ContentType)))
-		conn.Write([]byte(fmt.Sprintf("%s: %d\r\n", ContentLength, len(term))))
+		conn.Write([]byte(fmt.Sprintf("%s: %d\r\n", ContentLength, len(responseBody))))
 		conn.Write([]byte("\r\n"))
-		conn.Write([]byte(term))
+		conn.Write([]byte(responseBody))
 	} else if strings.HasPrefix(path, "/user-agent") {
 		userAgent := headers[string(UserAgent)]
 		if userAgent == "" {
@@ -193,6 +205,22 @@ func handleGet(conn net.Conn, path string, headers map[string]string, encoding s
 	}
 }
 
+func gzipCompress(b []byte) ([]byte, error) {
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+
+	_, err := zw.Write(b)
+	if err != nil {
+		return []byte{}, err
+	}
+
+	if err := zw.Close(); err != nil {
+		return []byte{}, err
+	}
+
+	return buf.Bytes(), nil
+}
+
 func parseHeaders(lines []string) map[string]string {
 	headers := make(map[string]string)
 	for _, line := range lines {
@@ -206,7 +234,7 @@ func parseHeaders(lines []string) map[string]string {
 	return headers
 }
 
-func handlePost(conn net.Conn, path string, headers map[string]string, body []byte, encoding string) {
+func handlePost(conn net.Conn, path string, headers map[string]string, body []byte) {
 	if strings.HasPrefix(path, "/files") {
 		filename := strings.TrimPrefix(path, "/files/")
 		if filename == "" {
