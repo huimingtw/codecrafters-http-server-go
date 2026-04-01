@@ -6,11 +6,24 @@ import (
 	"io"
 	"net"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 )
 
 var directory string
+
+type Headers string
+
+const (
+	ContentLength   Headers = "content-length"
+	ContentType     Headers = "content-type"
+	ContentEncoding Headers = "content-encoding"
+	UserAgent       Headers = "user-agent"
+	AcceptEncoding  Headers = "accept-encoding"
+)
+
+var supportedEncodings = []string{"gzip"}
 
 func main() {
 	for i, arg := range os.Args {
@@ -38,28 +51,35 @@ func main() {
 }
 
 func handleConn(conn net.Conn) {
+	defer conn.Close()
+
 	reader := bufio.NewReader(conn)
 	lines := []string{}
 	for {
 		line, err := reader.ReadString('\n')
 		if err != nil {
 			conn.Write([]byte("HTTP/1.1 400 Bad Request\r\n\r\n"))
-			break
+			return
 		} else if line == "\r\n" {
 			break
 		}
 		lines = append(lines, line)
+	}
+	if len(lines) == 0 {
+		conn.Write([]byte("HTTP/1.1 400 Bad Request\r\n\r\n"))
+		return
 	}
 
 	requestLine, headerLines := lines[0], lines[1:]
 	request, err := parseRequest(requestLine)
 	if err != nil {
 		conn.Write([]byte("HTTP/1.1 400 Bad Request\r\n\r\n"))
+		return
 	}
 
 	method, path := request["method"], request["path"]
 	headers := parseHeaders(headerLines)
-	contentLength := headers["Content-Length"]
+	contentLength := headers[string(ContentLength)]
 	var body []byte
 	if contentLength != "" {
 		length, err := strconv.Atoi(contentLength)
@@ -71,22 +91,44 @@ func handleConn(conn net.Conn) {
 		_, err = io.ReadFull(reader, body)
 		if err != nil {
 			conn.Write([]byte("HTTP/1.1 400 Bad Request\r\n\r\n"))
+			return
 		}
+	}
 
-		// then?
+	encoding := ""
+	if headers[string(AcceptEncoding)] != "" {
+		encoding = handleEncoding(headers[string(AcceptEncoding)])
 	}
 
 	switch method {
 	case "GET":
-		handleGet(conn, path, headers)
+		handleGet(conn, path, headers, encoding)
 	case "POST":
-		handlePost(conn, path, headers, body)
+		handlePost(conn, path, headers, body, encoding)
 	default:
 		conn.Write([]byte("HTTP/1.1 405 Method Not Allowed\r\n\r\n"))
 	}
 }
 
+func handleEncoding(s string) string {
+	encodings := strings.Split(s, ",")
+	if len(encodings) == 0 {
+		return ""
+	}
+	for _, encoding := range encodings {
+		encoding = strings.ToLower(strings.TrimSpace(encoding))
+		if slices.Contains(supportedEncodings, encoding) {
+			return encoding
+		}
+	}
+	return ""
+}
+
 func parseRequest(line string) (map[string]string, error) {
+	if line == "" {
+		return nil, fmt.Errorf("empty request line")
+	}
+
 	parts := strings.Split(line, " ")
 	if len(parts) < 3 {
 		return nil, fmt.Errorf("invalid request line: %s", line)
@@ -99,26 +141,29 @@ func parseRequest(line string) (map[string]string, error) {
 	}, nil
 }
 
-func handleGet(conn net.Conn, path string, headers map[string]string) {
+func handleGet(conn net.Conn, path string, headers map[string]string, encoding string) {
 	if path == "/" {
 		conn.Write([]byte("HTTP/1.1 200 OK\r\n\r\n"))
 	} else if strings.HasPrefix(path, "/echo") {
 		term := strings.TrimPrefix(path, "/echo/")
 
 		conn.Write([]byte("HTTP/1.1 200 OK\r\n"))
-		conn.Write([]byte("Content-Type: text/plain\r\n"))
-		conn.Write(fmt.Appendf(nil, "Content-Length: %d\r\n", len(term)))
+		if encoding != "" {
+			conn.Write([]byte(fmt.Sprintf("%s: %s\r\n", ContentEncoding, encoding)))
+		}
+		conn.Write([]byte(fmt.Sprintf("%s: text/plain\r\n", ContentType)))
+		conn.Write([]byte(fmt.Sprintf("%s: %d\r\n", ContentLength, len(term))))
 		conn.Write([]byte("\r\n"))
 		conn.Write([]byte(term))
 	} else if strings.HasPrefix(path, "/user-agent") {
-		userAgent := headers["User-Agent"]
+		userAgent := headers[string(UserAgent)]
 		if userAgent == "" {
 			userAgent = "Unknown"
 		}
 
 		conn.Write([]byte("HTTP/1.1 200 OK\r\n"))
-		conn.Write([]byte("Content-Type: text/plain\r\n"))
-		conn.Write(fmt.Appendf(nil, "Content-Length: %d\r\n", len(userAgent)))
+		conn.Write([]byte(fmt.Sprintf("%s: text/plain\r\n", ContentType)))
+		conn.Write([]byte(fmt.Sprintf("%s: %d\r\n", ContentLength, len(userAgent))))
 		conn.Write([]byte("\r\n"))
 		conn.Write([]byte(userAgent))
 	} else if strings.HasPrefix(path, "/files") {
@@ -139,8 +184,8 @@ func handleGet(conn net.Conn, path string, headers map[string]string) {
 		}
 
 		conn.Write([]byte("HTTP/1.1 200 OK\r\n"))
-		conn.Write([]byte("Content-Type: application/octet-stream\r\n"))
-		conn.Write(fmt.Appendf(nil, "Content-Length: %d\r\n", len(data)))
+		conn.Write([]byte(fmt.Sprintf("%s: application/octet-stream\r\n", ContentType)))
+		conn.Write([]byte(fmt.Sprintf("%s: %d\r\n", ContentLength, len(data))))
 		conn.Write([]byte("\r\n"))
 		conn.Write([]byte(data))
 	} else {
@@ -153,7 +198,7 @@ func parseHeaders(lines []string) map[string]string {
 	for _, line := range lines {
 		parts := strings.SplitN(line, ":", 2)
 		if len(parts) == 2 {
-			key := strings.TrimSpace(parts[0])
+			key := strings.ToLower(strings.TrimSpace(parts[0]))
 			value := strings.TrimSpace(parts[1])
 			headers[key] = value
 		}
@@ -161,7 +206,7 @@ func parseHeaders(lines []string) map[string]string {
 	return headers
 }
 
-func handlePost(conn net.Conn, path string, headers map[string]string, body []byte) {
+func handlePost(conn net.Conn, path string, headers map[string]string, body []byte, encoding string) {
 	if strings.HasPrefix(path, "/files") {
 		filename := strings.TrimPrefix(path, "/files/")
 		if filename == "" {
