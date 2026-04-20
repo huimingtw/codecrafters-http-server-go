@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -23,6 +24,7 @@ const (
 	ContentEncoding Headers = "content-encoding"
 	UserAgent       Headers = "user-agent"
 	AcceptEncoding  Headers = "accept-encoding"
+	Connection      Headers = "connection"
 )
 
 var supportedEncodings = []string{"gzip"}
@@ -56,12 +58,24 @@ func handleConn(conn net.Conn) {
 	defer conn.Close()
 
 	reader := bufio.NewReader(conn)
+	for {
+		shouldContinue := handleRead(reader, conn)
+		if !shouldContinue {
+			break
+		}
+	}
+}
+
+func handleRead(reader *bufio.Reader, conn net.Conn) bool {
 	lines := []string{}
 	for {
 		line, err := reader.ReadString('\n')
 		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return false
+			}
 			conn.Write([]byte("HTTP/1.1 400 Bad Request\r\n\r\n"))
-			return
+			return false
 		} else if line == "\r\n" {
 			break
 		}
@@ -69,14 +83,14 @@ func handleConn(conn net.Conn) {
 	}
 	if len(lines) == 0 {
 		conn.Write([]byte("HTTP/1.1 400 Bad Request\r\n\r\n"))
-		return
+		return false
 	}
 
 	requestLine, headerLines := lines[0], lines[1:]
 	request, err := parseRequest(requestLine)
 	if err != nil {
 		conn.Write([]byte("HTTP/1.1 400 Bad Request\r\n\r\n"))
-		return
+		return false
 	}
 
 	method, path := request["method"], request["path"]
@@ -87,13 +101,13 @@ func handleConn(conn net.Conn) {
 		length, err := strconv.Atoi(contentLength)
 		if err != nil || length < 0 {
 			conn.Write([]byte("HTTP/1.1 400 Bad Request\r\n\r\n"))
-			return
+			return false
 		}
 		body = make([]byte, length)
 		_, err = io.ReadFull(reader, body)
 		if err != nil {
 			conn.Write([]byte("HTTP/1.1 400 Bad Request\r\n\r\n"))
-			return
+			return false
 		}
 	}
 
@@ -110,6 +124,12 @@ func handleConn(conn net.Conn) {
 	default:
 		conn.Write([]byte("HTTP/1.1 405 Method Not Allowed\r\n\r\n"))
 	}
+
+	// http 1.1 defaults to keep-alive unless Connection: close is specified
+	if strings.ToLower(headers[string(Connection)]) == "close" {
+		return false
+	}
+	return true
 }
 
 func handleEncoding(s string) string {
