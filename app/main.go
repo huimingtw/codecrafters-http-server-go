@@ -27,6 +27,9 @@ const (
 	Connection      Headers = "connection"
 )
 
+var errorConnectionClosed = errors.New("connection close requested") // client requested connection close with Connection: close header
+var errorConnectionEOF = errors.New("connection closed by client")   // connection ends unexpectedly without a close request
+
 var supportedEncodings = []string{"gzip"}
 
 func main() {
@@ -58,24 +61,20 @@ func handleConn(conn net.Conn) {
 	defer conn.Close()
 
 	reader := bufio.NewReader(conn)
-	for {
-		shouldContinue := handleRead(reader, conn)
-		if !shouldContinue {
-			break
-		}
+	for handleRead(reader, conn) == nil {
 	}
 }
 
-func handleRead(reader *bufio.Reader, conn net.Conn) bool {
+func handleRead(reader *bufio.Reader, conn net.Conn) error {
 	lines := []string{}
 	for {
 		line, err := reader.ReadString('\n')
 		if err != nil {
 			if errors.Is(err, io.EOF) {
-				return false
+				return errorConnectionEOF
 			}
 			conn.Write([]byte("HTTP/1.1 400 Bad Request\r\n\r\n"))
-			return false
+			return err
 		} else if line == "\r\n" {
 			break
 		}
@@ -83,14 +82,14 @@ func handleRead(reader *bufio.Reader, conn net.Conn) bool {
 	}
 	if len(lines) == 0 {
 		conn.Write([]byte("HTTP/1.1 400 Bad Request\r\n\r\n"))
-		return false
+		return fmt.Errorf("empty request")
 	}
 
 	requestLine, headerLines := lines[0], lines[1:]
 	request, err := parseRequest(requestLine)
 	if err != nil {
 		conn.Write([]byte("HTTP/1.1 400 Bad Request\r\n\r\n"))
-		return false
+		return err
 	}
 
 	method, path := request["method"], request["path"]
@@ -101,13 +100,13 @@ func handleRead(reader *bufio.Reader, conn net.Conn) bool {
 		length, err := strconv.Atoi(contentLength)
 		if err != nil || length < 0 {
 			conn.Write([]byte("HTTP/1.1 400 Bad Request\r\n\r\n"))
-			return false
+			return err
 		}
 		body = make([]byte, length)
 		_, err = io.ReadFull(reader, body)
 		if err != nil {
 			conn.Write([]byte("HTTP/1.1 400 Bad Request\r\n\r\n"))
-			return false
+			return err
 		}
 	}
 
@@ -127,9 +126,9 @@ func handleRead(reader *bufio.Reader, conn net.Conn) bool {
 
 	// http 1.1 defaults to keep-alive unless Connection: close is specified
 	if strings.ToLower(headers[string(Connection)]) == "close" {
-		return false
+		return errorConnectionClosed
 	}
-	return true
+	return nil
 }
 
 func handleEncoding(s string) string {
@@ -163,64 +162,87 @@ func parseRequest(line string) (map[string]string, error) {
 	}, nil
 }
 
-func handleGet(conn net.Conn, path string, headers map[string]string, encoding string) {
-	if path == "/" {
-		conn.Write([]byte("HTTP/1.1 200 OK\r\n\r\n"))
-	} else if strings.HasPrefix(path, "/echo") {
-		responseBody := []byte(strings.TrimPrefix(path, "/echo/"))
-		if encoding != "" {
-			if encoding == "gzip" {
-				var err error
-				responseBody, err = gzipCompress(responseBody)
-				if err != nil {
-					conn.Write([]byte("HTTP/1.1 500 Internal Server Error\r\n\r\n"))
-					return
-				}
+func handleRoot(conn net.Conn) {
+	conn.Write([]byte("HTTP/1.1 200 OK\r\n\r\n"))
+}
+
+func handleEcho(conn net.Conn, path string, encoding string) {
+	responseBody := []byte(strings.TrimPrefix(path, "/echo/"))
+	if encoding != "" {
+		if encoding == "gzip" {
+			var err error
+			responseBody, err = gzipCompress(responseBody)
+			if err != nil {
+				conn.Write([]byte("HTTP/1.1 500 Internal Server Error\r\n\r\n"))
+				return
 			}
 		}
+	}
 
-		conn.Write([]byte("HTTP/1.1 200 OK\r\n"))
-		if encoding != "" {
-			conn.Write([]byte(fmt.Sprintf("%s: %s\r\n", ContentEncoding, encoding)))
-		}
-		conn.Write([]byte(fmt.Sprintf("%s: text/plain\r\n", ContentType)))
-		conn.Write([]byte(fmt.Sprintf("%s: %d\r\n", ContentLength, len(responseBody))))
-		conn.Write([]byte("\r\n"))
-		conn.Write([]byte(responseBody))
-	} else if strings.HasPrefix(path, "/user-agent") {
-		userAgent := headers[string(UserAgent)]
-		if userAgent == "" {
-			userAgent = "Unknown"
-		}
+	header := "HTTP/1.1 200 OK\r\n"
+	if encoding != "" {
+		header += fmt.Sprintf("%s: %s\r\n", ContentEncoding, encoding)
+	}
+	header += fmt.Sprintf("%s: text/plain\r\n", ContentType)
+	header += fmt.Sprintf("%s: %d\r\n", ContentLength, len(responseBody))
+	header += "\r\n"
 
-		conn.Write([]byte("HTTP/1.1 200 OK\r\n"))
-		conn.Write([]byte(fmt.Sprintf("%s: text/plain\r\n", ContentType)))
-		conn.Write([]byte(fmt.Sprintf("%s: %d\r\n", ContentLength, len(userAgent))))
-		conn.Write([]byte("\r\n"))
-		conn.Write([]byte(userAgent))
-	} else if strings.HasPrefix(path, "/files") {
-		file := strings.TrimPrefix(path, "/files/")
-		if file == "" {
-			conn.Write([]byte("HTTP/1.1 405 Method Not Allowed\r\n\r\n"))
-			return
-		}
-		if directory == "" {
-			conn.Write([]byte("HTTP/1.1 500 Internal Server Error\r\n\r\n"))
-			return
-		}
+	conn.Write([]byte(header))
+	conn.Write(responseBody)
+}
 
-		data, err := os.ReadFile(fmt.Sprintf("%s/%s", directory, file))
-		if err != nil {
-			conn.Write([]byte("HTTP/1.1 404 Not Found\r\n\r\n"))
-			return
-		}
+func handleUserAgent(conn net.Conn, headers map[string]string) {
+	userAgent := headers[string(UserAgent)]
+	if userAgent == "" {
+		userAgent = "Unknown"
+	}
 
-		conn.Write([]byte("HTTP/1.1 200 OK\r\n"))
-		conn.Write([]byte(fmt.Sprintf("%s: application/octet-stream\r\n", ContentType)))
-		conn.Write([]byte(fmt.Sprintf("%s: %d\r\n", ContentLength, len(data))))
-		conn.Write([]byte("\r\n"))
-		conn.Write([]byte(data))
-	} else {
+	header := "HTTP/1.1 200 OK\r\n"
+	header += fmt.Sprintf("%s: text/plain\r\n", ContentType)
+	header += fmt.Sprintf("%s: %d\r\n", ContentLength, len(userAgent))
+	header += "\r\n"
+
+	conn.Write([]byte(header))
+	conn.Write([]byte(userAgent))
+}
+
+func handleFiles(conn net.Conn, path string) {
+	file := strings.TrimPrefix(path, "/files/")
+	if file == "" {
+		conn.Write([]byte("HTTP/1.1 405 Method Not Allowed\r\n\r\n"))
+		return
+	}
+	if directory == "" {
+		conn.Write([]byte("HTTP/1.1 500 Internal Server Error\r\n\r\n"))
+		return
+	}
+
+	data, err := os.ReadFile(fmt.Sprintf("%s/%s", directory, file))
+	if err != nil {
+		conn.Write([]byte("HTTP/1.1 404 Not Found\r\n\r\n"))
+		return
+	}
+
+	header := "HTTP/1.1 200 OK\r\n"
+	header += fmt.Sprintf("%s: application/octet-stream\r\n", ContentType)
+	header += fmt.Sprintf("%s: %d\r\n", ContentLength, len(data))
+	header += "\r\n"
+
+	conn.Write([]byte(header))
+	conn.Write(data)
+}
+
+func handleGet(conn net.Conn, path string, headers map[string]string, encoding string) {
+	switch {
+	case path == "/":
+		handleRoot(conn)
+	case strings.HasPrefix(path, "/echo"):
+		handleEcho(conn, path, encoding)
+	case strings.HasPrefix(path, "/user-agent"):
+		handleUserAgent(conn, headers)
+	case strings.HasPrefix(path, "/files"):
+		handleFiles(conn, path)
+	default:
 		conn.Write([]byte("HTTP/1.1 404 Not Found\r\n\r\n"))
 	}
 }
