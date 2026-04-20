@@ -115,9 +115,11 @@ func handleRead(reader *bufio.Reader, conn net.Conn) error {
 		encoding = handleEncoding(headers[string(AcceptEncoding)])
 	}
 
+	connectionClose := strings.ToLower(headers[string(Connection)]) == "close"
+
 	switch method {
 	case "GET":
-		handleGet(conn, path, headers, encoding)
+		handleGet(conn, path, headers, encoding, connectionClose)
 	case "POST":
 		handlePost(conn, path, headers, body)
 	default:
@@ -125,7 +127,7 @@ func handleRead(reader *bufio.Reader, conn net.Conn) error {
 	}
 
 	// http 1.1 defaults to keep-alive unless Connection: close is specified
-	if strings.ToLower(headers[string(Connection)]) == "close" {
+	if connectionClose {
 		return errorConnectionClosed
 	}
 	return nil
@@ -162,11 +164,17 @@ func parseRequest(line string) (map[string]string, error) {
 	}, nil
 }
 
-func handleRoot(conn net.Conn) {
-	conn.Write([]byte("HTTP/1.1 200 OK\r\n\r\n"))
+func handleRoot(conn net.Conn, connectionClose bool) {
+	header := "HTTP/1.1 200 OK\r\n"
+	if connectionClose {
+		header += "Connection: close\r\n"
+	}
+	header += "\r\n"
+
+	conn.Write([]byte(header))
 }
 
-func handleEcho(conn net.Conn, path string, encoding string) {
+func handleEcho(conn net.Conn, path string, encoding string, connectionClose bool) {
 	responseBody := []byte(strings.TrimPrefix(path, "/echo/"))
 	if encoding != "" {
 		if encoding == "gzip" {
@@ -185,13 +193,16 @@ func handleEcho(conn net.Conn, path string, encoding string) {
 	}
 	header += fmt.Sprintf("%s: text/plain\r\n", ContentType)
 	header += fmt.Sprintf("%s: %d\r\n", ContentLength, len(responseBody))
+	if connectionClose {
+		header += "Connection: close\r\n"
+	}
 	header += "\r\n"
 
 	conn.Write([]byte(header))
 	conn.Write(responseBody)
 }
 
-func handleUserAgent(conn net.Conn, headers map[string]string) {
+func handleUserAgent(conn net.Conn, headers map[string]string, connectionClose bool) {
 	userAgent := headers[string(UserAgent)]
 	if userAgent == "" {
 		userAgent = "Unknown"
@@ -200,13 +211,16 @@ func handleUserAgent(conn net.Conn, headers map[string]string) {
 	header := "HTTP/1.1 200 OK\r\n"
 	header += fmt.Sprintf("%s: text/plain\r\n", ContentType)
 	header += fmt.Sprintf("%s: %d\r\n", ContentLength, len(userAgent))
+	if connectionClose {
+		header += "Connection: close\r\n"
+	}
 	header += "\r\n"
 
 	conn.Write([]byte(header))
 	conn.Write([]byte(userAgent))
 }
 
-func handleFiles(conn net.Conn, path string) {
+func handleFiles(conn net.Conn, path string, connectionClose bool) {
 	file := strings.TrimPrefix(path, "/files/")
 	if file == "" {
 		conn.Write([]byte("HTTP/1.1 405 Method Not Allowed\r\n\r\n"))
@@ -226,22 +240,25 @@ func handleFiles(conn net.Conn, path string) {
 	header := "HTTP/1.1 200 OK\r\n"
 	header += fmt.Sprintf("%s: application/octet-stream\r\n", ContentType)
 	header += fmt.Sprintf("%s: %d\r\n", ContentLength, len(data))
+	if connectionClose {
+		header += "Connection: close\r\n"
+	}
 	header += "\r\n"
 
 	conn.Write([]byte(header))
 	conn.Write(data)
 }
 
-func handleGet(conn net.Conn, path string, headers map[string]string, encoding string) {
+func handleGet(conn net.Conn, path string, headers map[string]string, encoding string, connectionClose bool) {
 	switch {
 	case path == "/":
-		handleRoot(conn)
+		handleRoot(conn, connectionClose)
 	case strings.HasPrefix(path, "/echo"):
-		handleEcho(conn, path, encoding)
+		handleEcho(conn, path, encoding, connectionClose)
 	case strings.HasPrefix(path, "/user-agent"):
-		handleUserAgent(conn, headers)
+		handleUserAgent(conn, headers, connectionClose)
 	case strings.HasPrefix(path, "/files"):
-		handleFiles(conn, path)
+		handleFiles(conn, path, connectionClose)
 	default:
 		conn.Write([]byte("HTTP/1.1 404 Not Found\r\n\r\n"))
 	}
